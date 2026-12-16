@@ -148,15 +148,28 @@ func tcpExchange(ctx context.Context, addr string, query []byte) ([]byte, error)
 }
 
 // dohUpstream: DNS over HTTPS (RFC 8484, POST), dialled straight to fixed IPs.
+//
+// The HTTP/2 connection is kept open between queries. When the phone changes network
+// (Wi-Fi <-> mobile, waking from sleep) that connection can die without either side
+// noticing, and every query would then wait for the full timeout. So: pings check an
+// idle connection, a failed query starts a fresh one, and reset() (on a network change)
+// drops the old one at once.
 type dohUpstream struct {
-	url    string
-	ips    []string
-	client *http.Client
+	url     string
+	ips     []string
+	tlsConf *tls.Config
+	next    atomic.Uint32
+	client  atomic.Pointer[http.Client]
+	resetAt atomic.Int64 // unix ms of the last reset, so failures don't reset in a loop
 }
 
 func newDoH(u string, ips []string, tlsConf *tls.Config) *dohUpstream {
-	d := &dohUpstream{url: u, ips: ips}
-	var next atomic.Uint32
+	d := &dohUpstream{url: u, ips: ips, tlsConf: tlsConf}
+	d.client.Store(d.newClient())
+	return d
+}
+
+func (d *dohUpstream) newClient() *http.Client {
 	dialer := &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second, Control: dialControl}
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -165,27 +178,39 @@ func newDoH(u string, ips []string, tlsConf *tls.Config) *dohUpstream {
 				port = "443"
 			}
 			var lastErr error
-			start := int(next.Load())
-			for i := range ips {
-				idx := (start + i) % len(ips)
-				c, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(ips[idx], port))
+			start := int(d.next.Load())
+			for i := range d.ips {
+				idx := (start + i) % len(d.ips)
+				c, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(d.ips[idx], port))
 				if err == nil {
-					next.Store(uint32(idx))
+					d.next.Store(uint32(idx))
 					return c, nil
 				}
 				lastErr = err
 			}
 			return nil, lastErr
 		},
-		TLSClientConfig:     tlsConf,
+		TLSClientConfig:     d.tlsConf,
 		ForceAttemptHTTP2:   true,
 		MaxIdleConns:        8,
 		IdleConnTimeout:     90 * time.Second,
 		TLSHandshakeTimeout: 4 * time.Second,
 		Proxy:               nil,
+		HTTP2: &http.HTTP2Config{
+			SendPingTimeout: 15 * time.Second, // ping a connection that has been quiet this long
+			PingTimeout:     3 * time.Second,  // no answer: it's dead, close it
+		},
 	}
-	d.client = &http.Client{Transport: tr, Timeout: 5 * time.Second}
-	return d
+	return &http.Client{Transport: tr, Timeout: 5 * time.Second}
+}
+
+// reset drops the current connection; the next query dials a fresh one.
+func (d *dohUpstream) reset() {
+	d.resetAt.Store(time.Now().UnixMilli())
+	old := d.client.Swap(d.newClient())
+	if t, ok := old.Transport.(*http.Transport); ok {
+		t.CloseIdleConnections()
+	}
 }
 
 func (d *dohUpstream) String() string { return "doh " + d.url + " " + strings.Join(d.ips, " ") }
@@ -200,8 +225,14 @@ func (d *dohUpstream) exchange(ctx context.Context, query []byte) ([]byte, error
 	}
 	req.Header.Set("Content-Type", "application/dns-message")
 	req.Header.Set("Accept", "application/dns-message")
-	resp, err := d.client.Do(req)
+	resp, err := d.client.Load().Do(req)
 	if err != nil {
+		// A dead connection after a network change: start over, at most every 10 s.
+		if ctx.Err() == nil || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			if time.Now().UnixMilli()-d.resetAt.Load() > 10_000 {
+				d.reset()
+			}
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()

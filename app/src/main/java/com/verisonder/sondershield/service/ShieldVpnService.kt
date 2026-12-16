@@ -8,6 +8,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.service.quicksettings.TileService
@@ -88,6 +92,7 @@ class ShieldVpnService : VpnService() {
     private var counterJob: Job? = null
     private var alwaysJob: Job? = null
     private var profileJob: Job? = null
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -220,6 +225,7 @@ class ShieldVpnService : VpnService() {
         watchCounters()
         watchAlwaysOn()
         watchProfile()
+        watchNetwork()
 
         // First start, or a list was just switched on: fetch what's missing, then reload.
         val store = ListStore(this)
@@ -234,6 +240,7 @@ class ShieldVpnService : VpnService() {
     }
 
     private fun teardown() {
+        unwatchNetwork()
         counterJob?.cancel()
         alwaysJob?.cancel()
         profileJob?.cancel()
@@ -251,6 +258,38 @@ class ShieldVpnService : VpnService() {
         stopSelf()
     }
 
+    /**
+     * When the phone switches network (Wi-Fi <-> mobile, back from sleep), encrypted DNS may
+     * still hold a connection on the old one; drop it so lookups don't stall.
+     */
+    private fun watchNetwork() {
+        if (netCallback != null) return
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        // The real networks under the VPN (a default request leaves VPNs out): our own default
+        // network is the VPN itself, so it would never show a switch.
+        val request = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
+        val since = android.os.SystemClock.elapsedRealtime()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            // The first calls only list the networks already there.
+            private fun settled() = android.os.SystemClock.elapsedRealtime() - since > 2_000L
+
+            override fun onAvailable(network: Network) {
+                if (settled()) ShieldState.engine.networkChanged()
+            }
+
+            override fun onLost(network: Network) {
+                ShieldState.engine.networkChanged()
+            }
+        }
+        runCatching { cm.registerNetworkCallback(request, cb) }.onSuccess { netCallback = cb }
+    }
+
+    private fun unwatchNetwork() {
+        val cb = netCallback ?: return
+        netCallback = null
+        runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
+    }
+
     /** Another VPN took over, or the user revoked us in Settings. */
     override fun onRevoke() {
         ShieldState.problem.value = trc(this, "Another VPN took over, or SonderShield was turned off in Settings.", "Un autre VPN a pris la main, ou SonderShield a été désactivé dans les réglages.", "Ein anderes VPN hat übernommen, oder SonderShield wurde in den Einstellungen ausgeschaltet.")
@@ -259,6 +298,7 @@ class ShieldVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        unwatchNetwork()
         counterJob?.cancel()
         alwaysJob?.cancel()
         profileJob?.cancel()

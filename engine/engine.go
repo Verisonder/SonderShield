@@ -157,6 +157,14 @@ func (e *Engine) SetUpstream(spec string) error {
 	return nil
 }
 
+// NetworkChanged: the device moved to another network (or lost it). Encrypted DNS drops
+// its open connection so the next query doesn't wait on a dead one.
+func (e *Engine) NetworkChanged() {
+	if r, ok := e.up.Load().u.(interface{ reset() }); ok {
+		r.reset()
+	}
+}
+
 func (e *Engine) SetListener(l Listener) { e.lis.Store(&listenerBox{l}) }
 
 // SetFirewall cuts these apps (uids, comma separated) off the internet in the full tunnel.

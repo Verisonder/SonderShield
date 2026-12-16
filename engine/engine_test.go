@@ -262,6 +262,11 @@ func TestDoH(t *testing.T) {
 	if binary.BigEndian.Uint16(resp[0:2]) != 0xBEEF || minTTL(resp) != 300 {
 		t.Fatalf("bad DoH answer % x", resp)
 	}
+	// After a network change the next query must still get through on a fresh connection.
+	d.reset()
+	if _, err := d.exchange(context.Background(), buildQuery(0xBEEF, "example.com", typeA)); err != nil {
+		t.Fatal("after reset:", err)
+	}
 }
 
 func TestUDPUpstream(t *testing.T) {
