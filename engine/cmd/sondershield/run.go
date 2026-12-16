@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"runtime"
 	"time"
 )
 
@@ -36,7 +37,9 @@ func (a *App) start() error {
 		}
 		mode = "adapter"
 	}
-	if err := a.plat.setSystemDNS(v4, v6); err != nil {
+	// No network yet (Wi-Fi still connecting at sign-in) is fine: the background tick
+	// points each adapter at us as soon as it connects.
+	if err := a.plat.setSystemDNS(v4, v6); err != nil && !errors.Is(err, errNoAdapter) {
 		a.eng.Stop()
 		a.plat.restoreSystemDNS()
 		a.setProblem("Could not point Windows at SonderShield: " + err.Error())
@@ -44,6 +47,7 @@ func (a *App) start() error {
 	}
 	a.mu.Lock()
 	a.mode = mode
+	a.dnsV4, a.dnsV6 = v4, v6
 	a.mu.Unlock()
 
 	a.mu.Lock()
@@ -87,6 +91,27 @@ func (a *App) stop() {
 	a.eng.Stop()
 	a.wg.Wait()
 	a.st.save("config.json", &cfg)
+	a.saveStats()
+}
+
+// endSession: Windows is signing out or shutting down. Put the network back as it was, so
+// the PC can still get online next time even if SonderShield doesn't start, but keep "on"
+// saved so protection comes back when it does.
+func (a *App) endSession() {
+	a.mu.Lock()
+	if !a.on {
+		a.mu.Unlock()
+		return
+	}
+	a.on = false
+	cancel := a.cancel
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	a.plat.restoreSystemDNS()
+	a.plat.setDNSLockdown(false, "")
+	a.eng.Stop()
 	a.saveStats()
 }
 
@@ -135,6 +160,12 @@ func (a *App) background(ctx context.Context) {
 			a.saveStats()
 			a.data.sample(a.plat.rawNetCounters())
 		case <-histTick.C:
+			if runtime.GOOS == "windows" {
+				a.mu.Lock()
+				v4, v6 := a.dnsV4, a.dnsV6
+				a.mu.Unlock()
+				a.plat.setSystemDNS(v4, v6) // adapters that connected since (only new ones are touched)
+			}
 			cs := a.connections()
 			a.hist.record(cs)
 			a.tl.add(len(cs), a.eng.Blocked())

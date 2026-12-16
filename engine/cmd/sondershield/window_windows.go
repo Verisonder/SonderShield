@@ -24,42 +24,44 @@ const (
 )
 
 const (
-	wmClose         = 0x0010
-	wmGetMinMaxInfo = 0x0024
-	wmSetIcon       = 0x0080
-	wmNull          = 0x0000
-	wmLButtonUp     = 0x0202
-	wmLButtonDblClk = 0x0203
-	wmRButtonUp     = 0x0205
-	wmTray          = 0x8000 + 10 // WM_APP+10: tray icon events
-	swHide          = 0
-	swShow          = 5
-	swRestore       = 9
-	imageIcon       = 1
-	smCxIcon        = 11
-	smCyIcon        = 12
-	smCxSmIcon      = 49
-	smCySmIcon      = 50
-	nimAdd          = 0
-	nimModify       = 1
-	nimDelete       = 2
-	nifMessage      = 0x1
-	nifIcon         = 0x2
-	nifTip          = 0x4
-	nifInfo         = 0x10
-	niifInfo        = 0x1
-	mfString        = 0x0
-	mfGrayed        = 0x1
-	mfSeparator     = 0x800
-	tpmReturnCmd    = 0x100
-	tpmRightButton  = 0x2
-	swpNoZOrder     = 0x4
-	dwmUseDarkMode  = 20
-	dwmCaptionColor = 35
-	dwmBorderColor  = 34
-	menuOpen        = 1
-	menuToggle      = 2
-	menuQuit        = 3
+	wmClose           = 0x0010
+	wmGetMinMaxInfo   = 0x0024
+	wmQueryEndSession = 0x0011
+	wmEndSession      = 0x0016
+	wmSetIcon         = 0x0080
+	wmNull            = 0x0000
+	wmLButtonUp       = 0x0202
+	wmLButtonDblClk   = 0x0203
+	wmRButtonUp       = 0x0205
+	wmTray            = 0x8000 + 10 // WM_APP+10: tray icon events
+	swHide            = 0
+	swShow            = 5
+	swRestore         = 9
+	imageIcon         = 1
+	smCxIcon          = 11
+	smCyIcon          = 12
+	smCxSmIcon        = 49
+	smCySmIcon        = 50
+	nimAdd            = 0
+	nimModify         = 1
+	nimDelete         = 2
+	nifMessage        = 0x1
+	nifIcon           = 0x2
+	nifTip            = 0x4
+	nifInfo           = 0x10
+	niifInfo          = 0x1
+	mfString          = 0x0
+	mfGrayed          = 0x1
+	mfSeparator       = 0x800
+	tpmReturnCmd      = 0x100
+	tpmRightButton    = 0x2
+	swpNoZOrder       = 0x4
+	dwmUseDarkMode    = 20
+	dwmCaptionColor   = 35
+	dwmBorderColor    = 34
+	menuOpen          = 1
+	menuToggle        = 2
+	menuQuit          = 3
 )
 
 var (
@@ -236,6 +238,13 @@ func (u *desktopUI) wndproc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		mmi := (*minMaxInfo)(ptrFrom(lp))
 		mmi.MinTrackSize = point{int32(900 * dpi / 96), int32(620 * dpi / 96)}
+		return 0
+	case msg == wmQueryEndSession:
+		return 1 // never hold up a sign-out or shutdown
+	case msg == wmEndSession:
+		if wp != 0 { // the session really ends
+			u.a.endSession()
+		}
 		return 0
 	case msg == wmTray:
 		switch lp & 0xffff {

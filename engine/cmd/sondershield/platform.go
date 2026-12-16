@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -10,6 +11,9 @@ import (
 // platform is the handful of things that differ by operating system: where data lives,
 // pointing the computer's DNS at our local resolver, and the per-program firewall. Each
 // one is a thin wrapper over a standard OS tool (netsh on Windows), nothing hidden.
+// errNoAdapter: no network is connected yet (e.g. Wi-Fi still coming up at sign-in).
+var errNoAdapter = errors.New("no connected network adapter found")
+
 type platform interface {
 	// dataDir is where config, lists and stats are kept.
 	dataDir() string

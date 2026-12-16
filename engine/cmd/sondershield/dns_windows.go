@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -100,10 +101,28 @@ func staticServers(guid string, v6 bool) []string {
 
 func (p *windowsPlatform) restoreFile() string { return filepath.Join(p.dir, "dns-restore.json") }
 
+// Adapters already pointed at us in this run. setSystemDNS only touches the others, so it
+// is cheap to call again: the background tick uses it to catch adapters that connect later
+// (Wi-Fi coming up after sign-in, a cable plugged in).
+var (
+	dnsMu   sync.Mutex
+	pointed = map[int]bool{}
+)
+
 func (p *windowsPlatform) setSystemDNS(v4, v6 string) error {
-	ads := physicalAdapters()
+	dnsMu.Lock()
+	defer dnsMu.Unlock()
+	var ads []adapterInfo
+	for _, a := range physicalAdapters() {
+		if !pointed[a.index] {
+			ads = append(ads, a)
+		}
+	}
 	if len(ads) == 0 {
-		return errors.New("no connected network adapter found")
+		if len(pointed) == 0 {
+			return errNoAdapter
+		}
+		return nil
 	}
 	// Remember what was there, unless an earlier run already did (then that file holds the
 	// real originals, and the adapters currently point at us).
@@ -134,6 +153,7 @@ func (p *windowsPlatform) setSystemDNS(v4, v6 string) error {
 			continue
 		}
 		run("netsh", "interface", "ipv6", "set", "dnsservers", "name="+idx, "source=static", "address="+v6, "register=none", "validate=no")
+		pointed[a.index] = true
 		done++
 	}
 	run("ipconfig", "/flushdns")
@@ -144,6 +164,9 @@ func (p *windowsPlatform) setSystemDNS(v4, v6 string) error {
 }
 
 func (p *windowsPlatform) restoreSystemDNS() error {
+	dnsMu.Lock()
+	defer dnsMu.Unlock()
+	pointed = map[int]bool{}
 	b, err := os.ReadFile(p.restoreFile())
 	if err != nil {
 		return nil // nothing was changed

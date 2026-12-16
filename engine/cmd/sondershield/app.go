@@ -39,6 +39,8 @@ type App struct {
 	cfg       Config
 	on        bool
 	problem   string
+	dnsV4     string // where adapters are pointed while on
+	dnsV6     string
 	startedAt int64
 	lastQuery int64  // ms of the most recent DNS query seen (for the "is it working" check)
 	mode      string // "local" (port 53 here) or "adapter" (SonderShield network adapter)
